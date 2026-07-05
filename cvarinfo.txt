@@ -14,6 +14,7 @@ user bool key_tracker_track_health = false;
 user bool key_tracker_track_armor = false;
 user bool key_tracker_track_ammo = false;
 user bool key_tracker_track_artifacts = false;
+user bool key_tracker_track_treasures = false;
 
 user bool key_tracker_objectives_los = false;
 user bool key_tracker_items_los = false;

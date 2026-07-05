@@ -38,6 +38,7 @@ OptionMenu "KHT_SuppliesMenu"
     Option "Track Armor Pickups", "key_tracker_track_armor", "OnOff"
     Option "Track Ammo Pickups", "key_tracker_track_ammo", "OnOff"
     Option "Track Powerups & Artifacts", "key_tracker_track_artifacts", "OnOff"
+    Option "Track Treasures & Score", "key_tracker_track_treasures", "OnOff"
     Option "Line of Sight Occlusion", "key_tracker_items_los", "OnOff"
     
     StaticText " "

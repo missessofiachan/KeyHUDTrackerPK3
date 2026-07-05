@@ -209,6 +209,7 @@ class KeyHUDTrackerHandler : StaticEventHandler {
     private ui CVar cv_track_armor;
     private ui CVar cv_track_ammo;
     private ui CVar cv_track_artifacts;
+    private ui CVar cv_track_treasures;
     private ui CVar cv_objectives_los;
     private ui CVar cv_items_los;
     private ui CVar cv_max_item_dist;
@@ -249,6 +250,7 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         cv_track_armor = CVar.GetCVar("key_tracker_track_armor", player);
         cv_track_ammo = CVar.GetCVar("key_tracker_track_ammo", player);
         cv_track_artifacts = CVar.GetCVar("key_tracker_track_artifacts", player);
+        cv_track_treasures = CVar.GetCVar("key_tracker_track_treasures", player);
         cv_objectives_los = CVar.GetCVar("key_tracker_objectives_los", player);
         cv_items_los = CVar.GetCVar("key_tracker_items_los", player);
         cv_max_item_dist = CVar.GetCVar("key_tracker_max_item_distance", player);
@@ -321,7 +323,18 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         ThinkerIterator it = ThinkerIterator.Create("Actor");
         Actor mo;
         while (mo = Actor(it.Next())) {
-            if (mo && IsTrackableActor(mo)) itemsInLevel.Push(mo);
+            if (mo) {
+                string debugName = mo.GetClassName();
+                debugName.MakeLower();
+                bool isKeySearch = (mo is "Key" || debugName.IndexOf("key") != -1 || debugName.IndexOf("card") != -1 || debugName.IndexOf("skull") != -1);
+                bool trackable = IsTrackableActor(mo);
+                if (isKeySearch) {
+                    Console.Printf("[KeyHUD Debug] Found key actor candidate: %s, IsTrackable: %d", mo.GetClassName(), trackable);
+                }
+                if (trackable) {
+                    itemsInLevel.Push(mo);
+                }
+            }
             if (mo && mo is "SecretTrigger") secretActors.Push(mo);
         }
     }
@@ -418,6 +431,147 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         return (trace.HitType != TRACE_HitWall);
     }
 
+    private ui bool PlayerHasItemByName(PlayerInfo player, string className) const {
+        if (className == "") return false;
+        class<Inventory> cls = (class<Inventory>)(className);
+        if (!cls) return false;
+        return (player.mo.FindInventory(cls) != null);
+    }
+
+    private ui bool PlayerHasEquivalentItem(PlayerInfo player, Actor item) const {
+        if (!player || !player.mo || !item) return false;
+        
+        string cname = item.GetClassName();
+        cname.MakeLower();
+        
+        // 1. Direct inventory check first
+        if (player.mo.FindInventory((class<Inventory>)(item.GetClass())) != null) {
+            return true;
+        }
+        
+        // 2. Map Brutal Wolf Keys to Vanilla Keys
+        if (cname == "bwsilverkey") {
+            return PlayerHasItemByName(player, "BlueCard");
+        }
+        if (cname == "bwdiamondkey" || cname == "bw3ddiamondkey" || cname == "bwdiamondkey_2") {
+            return PlayerHasItemByName(player, "BlueSkull");
+        }
+        if (cname == "bwgoldkey") {
+            return PlayerHasItemByName(player, "YellowCard");
+        }
+        if (cname == "bwbronzekey") {
+            return PlayerHasItemByName(player, "YellowSkull");
+        }
+        if (cname == "bwredkey") {
+            return PlayerHasItemByName(player, "RedCard");
+        }
+        if (cname == "bwblackkey" || cname == "bwblackkey_2" || cname == "bw3dblackkey") {
+            return PlayerHasItemByName(player, "RedSkull");
+        }
+        
+        // 3. Map Brutal Wolf Weapon Spawners to Weapon Classes (and their dual variants)
+        if (cname == "mp40spawner" || cname == "bluemp40spawner") {
+            return (PlayerHasItemByName(player, "MP40") || PlayerHasItemByName(player, "BLUEMP40") || PlayerHasItemByName(player, "DualMP40"));
+        }
+        if (cname == "thompsonspawner") {
+            return (PlayerHasItemByName(player, "BWThompson") || PlayerHasItemByName(player, "DualTommy"));
+        }
+        if (cname == "ppsh41spawner") {
+            return (PlayerHasItemByName(player, "BWPAPASHA") || PlayerHasItemByName(player, "DualPPSH"));
+        }
+        if (cname == "waltherp38spawner" || cname == "hellawaitswaltherp38spawner") {
+            return (PlayerHasItemByName(player, "WaltherP38") || PlayerHasItemByName(player, "DualP38") || PlayerHasItemByName(player, "LugerP08") || PlayerHasItemByName(player, "DualP08"));
+        }
+        if (cname == "lugerp08spawner" || cname == "goldenp08spawner") {
+            return (PlayerHasItemByName(player, "LugerP08") || PlayerHasItemByName(player, "DualP08") || PlayerHasItemByName(player, "GoldenP08"));
+        }
+        if (cname == "stg44spawner" || cname == "hellawaitsstg44spawner") {
+            return (PlayerHasItemByName(player, "BWSTG44") || PlayerHasItemByName(player, "DualSTG44") || PlayerHasItemByName(player, "BWFG42") || PlayerHasItemByName(player, "DualFG42"));
+        }
+        if (cname == "cumspawner") {
+            return PlayerHasItemByName(player, "BWCUM");
+        }
+        if (cname == "fg42spawner") {
+            return (PlayerHasItemByName(player, "BWFG42") || PlayerHasItemByName(player, "DualFG42"));
+        }
+        if (cname == "garandspawner") {
+            return (PlayerHasItemByName(player, "BWGarand") || PlayerHasItemByName(player, "DualGarand"));
+        }
+        if (cname == "barspawner") {
+            return (PlayerHasItemByName(player, "BWBAR") || PlayerHasItemByName(player, "DualBAR"));
+        }
+        if (cname == "aa12spawner") {
+            return (PlayerHasItemByName(player, "BWAA12") || PlayerHasItemByName(player, "DualAA12"));
+        }
+        if (cname == "k98spawner") {
+            return (PlayerHasItemByName(player, "BWKar98") || PlayerHasItemByName(player, "BWKar98Classic") || PlayerHasItemByName(player, "HasScopedK98k"));
+        }
+        if (cname == "k98cspawner") {
+            return (PlayerHasItemByName(player, "BWKar98Classic") || PlayerHasItemByName(player, "BWKar98"));
+        }
+        if (cname == "g43spawner") {
+            return (PlayerHasItemByName(player, "BWG43") || PlayerHasItemByName(player, "DualG43"));
+        }
+        if (cname == "revolverspawner") {
+            return (PlayerHasItemByName(player, "BWRevolver") || PlayerHasItemByName(player, "DualRevolver"));
+        }
+        if (cname == "1911spawner") {
+            return (PlayerHasItemByName(player, "Colt1911") || PlayerHasItemByName(player, "Dual1911"));
+        }
+        if (cname == "auto5spawner") {
+            return (PlayerHasItemByName(player, "BWAuto5") || PlayerHasItemByName(player, "DualAuto5"));
+        }
+        if (cname == "tgunspawner") {
+            return PlayerHasItemByName(player, "BWTGUN");
+        }
+        if (cname == "m30spawner") {
+            return (PlayerHasItemByName(player, "BWM30") || PlayerHasItemByName(player, "DualM30"));
+        }
+        if (cname == "mg42spawner") {
+            return (PlayerHasItemByName(player, "BWMG42") || PlayerHasItemByName(player, "DualMG42"));
+        }
+        if (cname == "gatlingspawner") {
+            return (PlayerHasItemByName(player, "BWGatling") || PlayerHasItemByName(player, "DualGatling"));
+        }
+        if (cname == "panzerschreckspawner" || cname == "panzerschreck_spawner") {
+            return PlayerHasItemByName(player, "Panzerschreck");
+        }
+        if (cname == "nebelwerferspawner") {
+            return PlayerHasItemByName(player, "NebelWerfer");
+        }
+        if (cname == "teslaspawner") {
+            return (PlayerHasItemByName(player, "BWTesla") || PlayerHasItemByName(player, "DualTesla"));
+        }
+        if (cname == "flamethrowerspawner") {
+            return PlayerHasItemByName(player, "BWFM");
+        }
+        if (cname == "leichenfaustspawner") {
+            return (PlayerHasItemByName(player, "Leichenfaust") || PlayerHasItemByName(player, "Leichenfaust_1943"));
+        }
+        
+        // 4. Default check for sister weapons
+        if (item is "Weapon") {
+            class<Weapon> sister = Weapon(item).SisterWeaponType;
+            if (sister && player.mo.FindInventory(sister)) {
+                return true;
+            }
+        }
+        
+        return false;
+    }
+
+    private bool IsTreasureItem(Actor act) const {
+        if (!act) return false;
+        string cname = act.GetClassName();
+        cname.MakeLower();
+        return (cname.IndexOf("gold") != -1 || cname.IndexOf("treasure") != -1 ||
+                cname.IndexOf("coin") != -1 || cname.IndexOf("ingot") != -1 ||
+                cname == "bwcross" || cname == "bwchalice" || cname == "bwchalice_2" ||
+                cname == "bwchest" || cname == "bwcrown" || cname == "trradio" ||
+                cname == "goldenvase" || cname == "trbomb" || cname == "trbomb2" ||
+                cname == "rewardgiver");
+    }
+
     private bool IsTrackableActor(Actor act) const {
         if (!act || act.bDestroyed) return false;
         
@@ -441,6 +595,25 @@ class KeyHUDTrackerHandler : StaticEventHandler {
             cname.IndexOf("shotgun") != -1 || cname.IndexOf("plasma") != -1 || cname.IndexOf("rocket") != -1 ||
             cname.IndexOf("ammo") != -1 || cname.IndexOf("health") != -1 || cname.IndexOf("armor") != -1 ||
             cname.IndexOf("powerup") != -1 || cname.IndexOf("power") != -1) return true;
+
+        // Specific mod custom item spawners
+        if (cname.IndexOf("spawner") != -1) {
+            if (cname.IndexOf("mp40") != -1 || cname.IndexOf("thompson") != -1 || cname.IndexOf("ppsh") != -1 ||
+                cname.IndexOf("p38") != -1 || cname.IndexOf("p08") != -1 || cname.IndexOf("stg44") != -1 ||
+                cname.IndexOf("cum") != -1 || cname.IndexOf("fg42") != -1 || cname.IndexOf("garand") != -1 ||
+                cname.IndexOf("bar") != -1 || cname.IndexOf("aa12") != -1 || cname.IndexOf("k98") != -1 ||
+                cname.IndexOf("g43") != -1 || cname.IndexOf("revolver") != -1 || cname.IndexOf("1911") != -1 ||
+                cname.IndexOf("auto5") != -1 || cname.IndexOf("tgun") != -1 || cname.IndexOf("m30") != -1 ||
+                cname.IndexOf("mg42") != -1 || cname.IndexOf("gatling") != -1 || cname.IndexOf("panzer") != -1 ||
+                cname.IndexOf("nebel") != -1 || cname.IndexOf("tesla") != -1 || cname.IndexOf("flame") != -1 ||
+                cname.IndexOf("leichen") != -1 || cname.IndexOf("weapon") != -1) {
+                return true;
+            }
+        }
+        if (cname == "bwberserk" || cname == "rewardberserk" || cname == "bwberserk_wad") return true;
+
+        // Score / Treasure item detection for Brutal Wolf and Blade of Agony
+        if (IsTreasureItem(act)) return true;
         
         // Sprite-based detection
         SpriteID spr = act.sprite;
@@ -453,12 +626,14 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         string cname = k.GetClassName();
         cname.MakeLower();
         
-        // Vanilla key colors
+        // Vanilla & Mod key colors
         if (cname.IndexOf("red") != -1 || k.sprite == spr_rkey) return Font.CR_RED;
         if (cname.IndexOf("blue") != -1 || k.sprite == spr_bkey) return Font.CR_BLUE;
         if (cname.IndexOf("yellow") != -1 || k.sprite == spr_ykey || k.sprite == spr_gold) return Font.CR_YELLOW;
         if (cname.IndexOf("green") != -1 || k.sprite == spr_gkey) return Font.CR_GREEN;
         if (cname.IndexOf("silver") != -1 || k.sprite == spr_silv) return Font.CR_GREY;
+        if (cname.IndexOf("cyan") != -1) return Font.CR_CYAN;
+        if (cname.IndexOf("purple") != -1) return Font.CR_PURPLE;
         
         // Smart mod item coloring based on type
         if (k is "Health" || cname.IndexOf("health") != -1) return Font.CR_RED;
@@ -549,6 +724,7 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         bool trackArmor = cv_track_armor ? cv_track_armor.GetBool() : false;
         bool trackAmmo = cv_track_ammo ? cv_track_ammo.GetBool() : false;
         bool trackArtifacts = cv_track_artifacts ? cv_track_artifacts.GetBool() : false;
+        bool trackTreasures = cv_track_treasures ? cv_track_treasures.GetBool() : false;
         bool itemLOS = cv_items_los ? cv_items_los.GetBool() : false;
         double maxItemDist = cv_max_item_dist ? cv_max_item_dist.GetFloat() : 50.0;
 
@@ -563,8 +739,9 @@ class KeyHUDTrackerHandler : StaticEventHandler {
             bool isAmmo = (k is "Ammo");
             bool isArtifact = (k is "PowerupGiver");
             bool isKey = (k is "Key" || (k is "Inventory" && Inventory(k).bIsKeyItem));
+            bool isTreasure = IsTreasureItem(k);
 
-            if (!isKey && !isWeapon && !isHealth && !isArmor && !isAmmo && !isArtifact) {
+            if (!isKey && !isWeapon && !isHealth && !isArmor && !isAmmo && !isArtifact && !isTreasure) {
                 string cname = k.GetClassName();
                 cname.MakeLower();
                 
@@ -572,7 +749,8 @@ class KeyHUDTrackerHandler : StaticEventHandler {
                 if (cname.IndexOf("key") != -1 || cname.IndexOf("card") != -1 || cname.IndexOf("skull") != -1) {
                     isKey = true;
                 } else if (cname.IndexOf("weapon") != -1 || cname.IndexOf("gun") != -1 || cname.IndexOf("rifle") != -1 || 
-                           cname.IndexOf("shotgun") != -1 || cname.IndexOf("plasma") != -1 || cname.IndexOf("rocket") != -1) {
+                           cname.IndexOf("shotgun") != -1 || cname.IndexOf("plasma") != -1 || cname.IndexOf("rocket") != -1 ||
+                           cname.IndexOf("spawner") != -1 || cname == "bwquickknife" || cname == "bwaxe") {
                     isWeapon = true;
                 } else if (cname.IndexOf("health") != -1) {
                     isHealth = true;
@@ -580,8 +758,10 @@ class KeyHUDTrackerHandler : StaticEventHandler {
                     isArmor = true;
                 } else if (cname.IndexOf("ammo") != -1) {
                     isAmmo = true;
-                } else if (cname.IndexOf("powerup") != -1 || cname.IndexOf("power") != -1) {
+                } else if (cname.IndexOf("powerup") != -1 || cname.IndexOf("power") != -1 || cname == "bwberserk" || cname == "rewardberserk" || cname == "bwberserk_wad") {
                     isArtifact = true;
+                } else if (IsTreasureItem(k)) {
+                    isTreasure = true;
                 } else if (k.sprite == spr_ykey || k.sprite == spr_bkey || k.sprite == spr_rkey || k.sprite == spr_gkey || k.sprite == spr_skey || k.sprite == spr_gold || k.sprite == spr_silv) {
                     isKey = true;
                 } else {
@@ -590,17 +770,10 @@ class KeyHUDTrackerHandler : StaticEventHandler {
             }
 
             // BUGFIX 2: Properly check if player has the item in their inventory, including powered-up "SisterWeapon" variants
-            bool playerHasIt = false;
-            if (player.mo && k is "Inventory") {
-                playerHasIt = (player.mo.FindInventory((class<Inventory>)(k.GetClass())) != null);
-                
-                // Extra check: if it's a weapon, maybe they have the alternative/sister version?
-                if (!playerHasIt && k is "Weapon") {
-                    class<Weapon> sister = Weapon(k).SisterWeaponType;
-                    if (sister && player.mo.FindInventory(sister)) {
-                        playerHasIt = true;
-                    }
-                }
+            bool playerHasIt = PlayerHasEquivalentItem(player, k);
+
+            if (isKey) {
+                Console.Printf("[KeyHUD Debug] Render loop: Key = %s, playerHasIt = %d", k.GetClassName(), playerHasIt);
             }
 
             if (isKey && playerHasIt) continue; 
@@ -626,6 +799,7 @@ class KeyHUDTrackerHandler : StaticEventHandler {
                 if (isArmor && !trackArmor) continue;
                 if (isAmmo && !trackAmmo) continue; // It will obey your Ammo tracking CVar rules!
                 if (isArtifact && !trackArtifacts) continue;
+                if (isTreasure && !trackTreasures) continue; // Treasures follow the new Treasure setting
                 if (maxItemDist > 0.0 && distanceMeters > maxItemDist) continue;
                 if (itemLOS && !isVis) continue;
             }
@@ -663,6 +837,7 @@ class KeyHUDTrackerHandler : StaticEventHandler {
             else if (isArmor) { tagStr = "ARMOR"; tagColor = Font.CR_GREEN; }
             else if (isAmmo) { tagStr = "AMMO"; tagColor = Font.CR_BROWN; }
             else if (isArtifact) { tagStr = "POWERUP"; tagColor = Font.CR_PURPLE; }
+            else if (isTreasure) { tagStr = "TREASURE"; tagColor = Font.CR_GOLD; }
             else if (isKey) { tagColor = GetKeyColorRange(k); }
 
             DrawHUDMarkerText(tagStr, tagColor, screenPos, yOffset, distanceMeters, showDist, uiAlpha, uiScale);
