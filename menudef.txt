@@ -51,6 +51,9 @@ OptionMenu "KHT_VisualsMenu"
     Title "VISUAL & TEXT STYLING"
     
     Option "Render Distance Value", "key_tracker_show_distance", "OnOff"
+    Option "Crosshair Focus Labels Only", "key_tracker_focus_only", "OnOff"
+    Option "Off-Screen Objective Dots", "key_tracker_offscreen_dots", "OnOff"
+    Option "Distance Alpha Fade", "key_tracker_distance_fade", "OnOff"
     Slider "Global Icon Scale", "key_tracker_scale", 0.5, 3.0, 0.1
     Slider "Hologram Opacity", "key_tracker_alpha", 0.1, 1.0, 0.05
 }

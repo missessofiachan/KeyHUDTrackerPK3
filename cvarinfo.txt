@@ -19,3 +19,6 @@ user bool key_tracker_track_treasures = false;
 user bool key_tracker_objectives_los = false;
 user bool key_tracker_items_los = false;
 user float key_tracker_max_item_distance = 50.0;
+user bool key_tracker_focus_only = true;
+user bool key_tracker_offscreen_dots = true;
+user bool key_tracker_distance_fade = true;

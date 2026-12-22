@@ -61,6 +61,8 @@ class KHT_ProjScreen ui {
         }
         return true;
     }
+
+    vector2 RawProjPos() const { return proj_pos; }
 }
 
 class KHT_GlScreen : KHT_ProjScreen {
@@ -185,6 +187,15 @@ struct KHT_Viewport {
         let normal_pos = 0.5 * ((scene_pos.x + 1) * scene_size.x, (scene_pos.y + 1) * scene_size.y);
         return ((scene_origin.x + normal_pos.x) * Screen.GetWidth(), (scene_origin.y + normal_pos.y) * Screen.GetHeight());
     }
+
+    ui void GetPixelBounds(out double minX, out double minY, out double maxX, out double maxY) const {
+        double w = Screen.GetWidth();
+        double h = Screen.GetHeight();
+        minX = viewport_origin.x * w;
+        minY = viewport_origin.y * h;
+        maxX = viewport_bound.x * w;
+        maxY = viewport_bound.y * h;
+    }
 }
 
 class KeyHUDTrackerHandler : StaticEventHandler {
@@ -213,6 +224,9 @@ class KeyHUDTrackerHandler : StaticEventHandler {
     private ui CVar cv_objectives_los;
     private ui CVar cv_items_los;
     private ui CVar cv_max_item_dist;
+    private ui CVar cv_focus_only;
+    private ui CVar cv_offscreen_dots;
+    private ui CVar cv_distance_fade;
 
     private Array<double> exitPositionsX;
     private Array<double> exitPositionsY;
@@ -232,6 +246,17 @@ class KeyHUDTrackerHandler : StaticEventHandler {
     private Array<bool> secretSecVisible;
     private Array<bool> secretActVisible;
     private bool entryVisible;
+
+    // UI scratch arrays for two-pass crosshair-focus rendering
+    private ui Array<double> mX;
+    private ui Array<double> mY;
+    private ui Array<double> mDist;
+    private ui Array<double> mAlpha;
+    private ui Array<string> mTag;
+    private ui Array<int> mFontColor;
+    private ui Array<Color> mRgb;
+    private ui Array<bool> mOffscreen;
+    private ui Array<TextureID> mIcon;
 
     private ui void InitCVars() {
         PlayerInfo player = players[consoleplayer];
@@ -254,6 +279,9 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         cv_objectives_los = CVar.GetCVar("key_tracker_objectives_los", player);
         cv_items_los = CVar.GetCVar("key_tracker_items_los", player);
         cv_max_item_dist = CVar.GetCVar("key_tracker_max_item_distance", player);
+        cv_focus_only = CVar.GetCVar("key_tracker_focus_only", player);
+        cv_offscreen_dots = CVar.GetCVar("key_tracker_offscreen_dots", player);
+        cv_distance_fade = CVar.GetCVar("key_tracker_distance_fade", player);
         
         cvarRenderer = CVar.GetCVar("vid_rendermode", player);
     }
@@ -323,17 +351,8 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         ThinkerIterator it = ThinkerIterator.Create("Actor");
         Actor mo;
         while (mo = Actor(it.Next())) {
-            if (mo) {
-                string debugName = mo.GetClassName();
-                debugName.MakeLower();
-                bool isKeySearch = (mo is "Key" || debugName.IndexOf("key") != -1 || debugName.IndexOf("card") != -1 || debugName.IndexOf("skull") != -1);
-                bool trackable = IsTrackableActor(mo);
-                if (isKeySearch) {
-                    Console.Printf("[KeyHUD Debug] Found key actor candidate: %s, IsTrackable: %d", mo.GetClassName(), trackable);
-                }
-                if (trackable) {
-                    itemsInLevel.Push(mo);
-                }
+            if (mo && IsTrackableActor(mo)) {
+                itemsInLevel.Push(mo);
             }
             if (mo && mo is "SecretTrigger") secretActors.Push(mo);
         }
@@ -377,13 +396,16 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         }
 
         // 2. Safely read CVars from Play Context
-        bool objLOS = CVar.GetCVar("key_tracker_objectives_los", player).GetBool();
-        bool itemLOS = CVar.GetCVar("key_tracker_items_los", player).GetBool();
+        CVar cvObj = CVar.GetCVar("key_tracker_objectives_los", player);
+        CVar cvItem = CVar.GetCVar("key_tracker_items_los", player);
+        bool objLOS = cvObj ? cvObj.GetBool() : false;
+        bool itemLOS = cvItem ? cvItem.GetBool() : false;
 
-        // 3. Populate Line-Of-Sight Arrays
+        // 3. Populate Line-Of-Sight Arrays (keys use objLOS; other items use itemLOS)
         itemsVisible.Resize(itemsInLevel.Size());
         for (int i = 0; i < itemsInLevel.Size(); i++) {
-            itemsVisible[i] = itemLOS ? CheckLOSPlay(itemsInLevel[i].pos + (0, 0, itemsInLevel[i].height * 0.5)) : true;
+            bool useLOS = IsKeyActor(itemsInLevel[i]) ? objLOS : itemLOS;
+            itemsVisible[i] = useLOS ? CheckLOSPlay(itemsInLevel[i].pos + (0, 0, itemsInLevel[i].height * 0.5)) : true;
         }
 
         exitsVisible.Resize(exitPositionsX.Size());
@@ -560,6 +582,16 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         return false;
     }
 
+    private bool IsKeyActor(Actor act) const {
+        if (!act) return false;
+        if (act is "Key" || (act is "Inventory" && Inventory(act).bIsKeyItem)) return true;
+        string cname = act.GetClassName();
+        cname.MakeLower();
+        if (cname.IndexOf("key") != -1 || cname.IndexOf("card") != -1 || cname.IndexOf("skull") != -1) return true;
+        SpriteID spr = act.sprite;
+        return (spr == spr_ykey || spr == spr_bkey || spr == spr_rkey || spr == spr_gkey || spr == spr_skey || spr == spr_gold || spr == spr_silv);
+    }
+
     private bool IsTreasureItem(Actor act) const {
         if (!act) return false;
         string cname = act.GetClassName();
@@ -645,48 +677,67 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         return Font.CR_WHITE;
     }
 
-    private ui bool ProjectWorldToScreen(Vector3 worldPos, KHT_Viewport viewport, out double screenX, out double screenY) {
+    private ui Color FontColorToRgb(int cr) const {
+        switch (cr) {
+            case Font.CR_RED:    return Color(255, 255, 72, 72);
+            case Font.CR_BLUE:   return Color(255, 80, 150, 255);
+            case Font.CR_YELLOW: return Color(255, 255, 214, 38);
+            case Font.CR_GOLD:   return Color(255, 255, 214, 38);
+            case Font.CR_GREEN:  return Color(255, 64, 235, 140);
+            case Font.CR_PURPLE: return Color(255, 217, 115, 255);
+            case Font.CR_CYAN:   return Color(255, 76, 224, 255);
+            case Font.CR_BROWN:  return Color(255, 220, 155, 80);
+            case Font.CR_GREY:   return Color(255, 200, 210, 220);
+            default:             return Color(255, 235, 240, 245);
+        }
+    }
+
+    private ui double ComputeMarkerAlpha(double distMeters, bool offscreen, double uiAlpha, bool distanceFade) const {
+        if (offscreen) return 0.28 * uiAlpha;
+        if (!distanceFade || distMeters <= 15.0) return uiAlpha;
+        double t = min(1.0, (distMeters - 15.0) / 30.0);
+        return uiAlpha * (1.0 - 0.60 * t);
+    }
+
+    private ui void PushMarker(double x, double y, double distMeters, double alpha, string tagStr, int fontCol, bool offscreen, TextureID icon) {
+        mX.Push(x);
+        mY.Push(y);
+        mDist.Push(distMeters);
+        mAlpha.Push(alpha);
+        mTag.Push(tagStr);
+        mFontColor.Push(fontCol);
+        mRgb.Push(FontColorToRgb(fontCol));
+        mOffscreen.Push(offscreen);
+        mIcon.Push(icon);
+    }
+
+    private ui bool ProjectWorldToScreen(Vector3 worldPos, KHT_Viewport viewport, double margin, out double screenX, out double screenY, out bool offscreen) {
+        double minX, minY, maxX, maxY;
+        viewport.GetPixelBounds(minX, minY, maxX, maxY);
+        minX += margin;
+        minY += margin;
+        maxX -= margin;
+        maxY -= margin;
+
         projection.ProjectWorldPos(worldPos);
-        if (!projection.IsInFront()) return false;
-        Vector2 sceneNormal = projection.ProjectToNormal();
-        if (!viewport.IsInside(sceneNormal)) return false;
-        Vector2 screenPos = viewport.SceneToWindow(sceneNormal);
+        if (!projection.IsInFront()) {
+            Vector2 raw = projection.RawProjPos();
+            screenX = (raw.x >= 0.0) ? maxX : minX;
+            screenY = (raw.y >= 0.0) ? maxY : minY;
+            offscreen = true;
+            return false;
+        }
+
+        Vector2 screenPos = viewport.SceneToWindow(projection.ProjectToNormal());
         screenX = screenPos.x;
         screenY = screenPos.y;
-        return true;
-    }
-
-    private ui void DrawTextWithOutline(string text, int color, double x, double y, double scale, double alpha, double outline) {
-        screen.DrawText(smallfont, Font.CR_BLACK, x + outline, y + outline, text, DTA_ScaleX, scale, DTA_ScaleY, scale, DTA_Alpha, alpha);
-        screen.DrawText(smallfont, Font.CR_BLACK, x - outline, y - outline, text, DTA_ScaleX, scale, DTA_ScaleY, scale, DTA_Alpha, alpha);
-        screen.DrawText(smallfont, Font.CR_BLACK, x + outline, y - outline, text, DTA_ScaleX, scale, DTA_ScaleY, scale, DTA_Alpha, alpha);
-        screen.DrawText(smallfont, Font.CR_BLACK, x - outline, y + outline, text, DTA_ScaleX, scale, DTA_ScaleY, scale, DTA_Alpha, alpha);
-        screen.DrawText(smallfont, color, x, y, text, DTA_ScaleX, scale, DTA_ScaleY, scale, DTA_Alpha, alpha);
-    }
-
-    private ui void DrawHUDMarkerText(string tagStr, int tagColor, Vector2 screenPos, double yOffset, double distanceMeters, bool showDist, double uiAlpha, double uiScale) {
-        double resScale = max(1.0, Screen.GetHeight() / 1080.0);
-        double finalScale = resScale * uiScale;
-        
-        double textHeight = smallfont.GetHeight() * finalScale;
-        double textY = screenPos.y - textHeight / 2.0 + yOffset;
-        double outline = max(1.0, ceil(finalScale));
-
-        if (tagStr.Length() > 0) {
-            double textWidth = smallfont.StringWidth(tagStr) * finalScale;
-            double textX = screenPos.x - textWidth / 2.0;
-
-            DrawTextWithOutline(tagStr, tagColor, textX, textY, finalScale, uiAlpha, outline);
-            textY += textHeight + (2.0 * finalScale);
+        offscreen = false;
+        if (screenX < minX || screenX > maxX || screenY < minY || screenY > maxY) {
+            screenX = clamp(screenX, minX, maxX);
+            screenY = clamp(screenY, minY, maxY);
+            offscreen = true;
         }
-
-        if (showDist) {
-            string distStr = String.Format("%.0fm", distanceMeters);
-            double dWidth = smallfont.StringWidth(distStr) * finalScale;
-            double dX = screenPos.x - dWidth / 2.0;
-            int distColor = (tagStr.Length() == 0) ? tagColor : Font.CR_WHITE;
-            DrawTextWithOutline(distStr, distColor, dX, textY, finalScale, uiAlpha, outline);
-        }
+        return !offscreen;
     }
 
 // --- UI CONTEXT: Read from arrays safely ---
@@ -727,6 +778,31 @@ class KeyHUDTrackerHandler : StaticEventHandler {
         bool trackTreasures = cv_track_treasures ? cv_track_treasures.GetBool() : false;
         bool itemLOS = cv_items_los ? cv_items_los.GetBool() : false;
         double maxItemDist = cv_max_item_dist ? cv_max_item_dist.GetFloat() : 50.0;
+        bool focusOnly = cv_focus_only ? cv_focus_only.GetBool() : true;
+        bool offscreenDots = cv_offscreen_dots ? cv_offscreen_dots.GetBool() : true;
+        bool distanceFade = cv_distance_fade ? cv_distance_fade.GetBool() : true;
+
+        mX.Clear();
+        mY.Clear();
+        mDist.Clear();
+        mAlpha.Clear();
+        mTag.Clear();
+        mFontColor.Clear();
+        mRgb.Clear();
+        mOffscreen.Clear();
+        mIcon.Clear();
+
+        double resScale = max(1.0, Screen.GetHeight() / 1080.0);
+        double finalScale = resScale * uiScale;
+        double hudScale = max(1.0, Screen.GetHeight() / 480.0) * uiScale;
+        double edgeMargin = 14.0 * resScale;
+        double minX, minY, maxX, maxY;
+        viewport.GetPixelBounds(minX, minY, maxX, maxY);
+        double centerX = (minX + maxX) * 0.5;
+        double centerY = (minY + maxY) * 0.5;
+        double bestDist = 36.0 * hudScale;
+        int bestIdx = -1;
+        TextureID nullIcon;
 
         // --- Track Keys & World Items ---
         for (int i = itemsInLevel.Size() - 1; i >= 0; i--) {
@@ -772,10 +848,6 @@ class KeyHUDTrackerHandler : StaticEventHandler {
             // BUGFIX 2: Properly check if player has the item in their inventory, including powered-up "SisterWeapon" variants
             bool playerHasIt = PlayerHasEquivalentItem(player, k);
 
-            if (isKey) {
-                Console.Printf("[KeyHUD Debug] Render loop: Key = %s, playerHasIt = %d", k.GetClassName(), playerHasIt);
-            }
-
             if (isKey && playerHasIt) continue; 
             
             // CONVERT WEAPON TO AMMO: Changes visual tag to Ammo if player already possesses it
@@ -794,12 +866,12 @@ class KeyHUDTrackerHandler : StaticEventHandler {
                 if (maxDist > 0.0 && distanceMeters > maxDist) continue;
                 if (objLOS && !isVis) continue;
             } else {
-                if (isWeapon && !trackWeapons) continue;
-                if (isHealth && !trackHealth) continue;
-                if (isArmor && !trackArmor) continue;
-                if (isAmmo && !trackAmmo) continue; // It will obey your Ammo tracking CVar rules!
-                if (isArtifact && !trackArtifacts) continue;
-                if (isTreasure && !trackTreasures) continue; // Treasures follow the new Treasure setting
+                if (isWeapon) { if (!trackWeapons) continue; }
+                else if (isHealth) { if (!trackHealth) continue; }
+                else if (isArmor) { if (!trackArmor) continue; }
+                else if (isAmmo) { if (!trackAmmo) continue; }
+                else if (isArtifact) { if (!trackArtifacts) continue; }
+                else if (isTreasure) { if (!trackTreasures) continue; }
                 if (maxItemDist > 0.0 && distanceMeters > maxItemDist) continue;
                 if (itemLOS && !isVis) continue;
             }
@@ -808,27 +880,12 @@ class KeyHUDTrackerHandler : StaticEventHandler {
             Vector3 keyPos = k.pos + (0, 0, k.height + 8.0 + floatOffset);
             
             double screenX, screenY;
-            if (!ProjectWorldToScreen(keyPos, viewport, screenX, screenY)) continue;
-            Vector2 screenPos = (screenX, screenY);
+            bool offscreen;
+            bool onScreen = ProjectWorldToScreen(keyPos, viewport, edgeMargin, screenX, screenY, offscreen);
+            if (!onScreen && (!isKey || !offscreenDots)) continue;
 
             TextureID keyIcon = k.CurState.GetSpriteTexture(0);
             if (!keyIcon.IsValid() || k.CurState.Sprite == spr_tnt1) continue;
-
-            Vector2 texSize = TexMan.GetScaledSize(keyIcon);
-            if (texSize.y <= 0.0) continue;
-            double targetHeight = 16.0 * (Screen.GetHeight() / 1080.0) * uiScale;
-            double scaleFactor = targetHeight / texSize.y;
-            
-            screen.DrawTexture(keyIcon, true, screenPos.x, screenPos.y,
-                DTA_DestWidthF, texSize.x * scaleFactor,
-                DTA_DestHeightF, texSize.y * scaleFactor,
-                DTA_CenterOffset, true,
-                DTA_Alpha, uiAlpha);
-                
-            double resScale = max(1.0, Screen.GetHeight() / 1080.0);
-            double finalScale = resScale * uiScale;
-            double textHeight = smallfont.GetHeight() * finalScale;
-            double yOffset = (targetHeight / 2.0) + textHeight / 2.0 + (2.0 * finalScale);
 
             string tagStr = "";
             int tagColor = Font.CR_WHITE;
@@ -838,9 +895,17 @@ class KeyHUDTrackerHandler : StaticEventHandler {
             else if (isAmmo) { tagStr = "AMMO"; tagColor = Font.CR_BROWN; }
             else if (isArtifact) { tagStr = "POWERUP"; tagColor = Font.CR_PURPLE; }
             else if (isTreasure) { tagStr = "TREASURE"; tagColor = Font.CR_GOLD; }
-            else if (isKey) { tagColor = GetKeyColorRange(k); }
+            else if (isKey) { tagStr = "KEY"; tagColor = GetKeyColorRange(k); }
 
-            DrawHUDMarkerText(tagStr, tagColor, screenPos, yOffset, distanceMeters, showDist, uiAlpha, uiScale);
+            double alpha = ComputeMarkerAlpha(distanceMeters, offscreen, uiAlpha, distanceFade);
+            PushMarker(screenX, screenY, distanceMeters, alpha, tagStr, tagColor, offscreen, keyIcon);
+            if (!offscreen) {
+                double cdist = sqrt((screenX - centerX) * (screenX - centerX) + (screenY - centerY) * (screenY - centerY));
+                if (cdist < bestDist) {
+                    bestDist = cdist;
+                    bestIdx = mX.Size() - 1;
+                }
+            }
         }
 
         // --- Track Level Exits ---
@@ -860,12 +925,22 @@ class KeyHUDTrackerHandler : StaticEventHandler {
                 Vector3 projPos = exitPos + (0, 0, 32.0 + floatOffset);
 
                 double screenX, screenY;
-                if (!ProjectWorldToScreen(projPos, viewport, screenX, screenY)) continue;
+                bool offscreen;
+                ProjectWorldToScreen(projPos, viewport, edgeMargin, screenX, screenY, offscreen);
+                if (offscreen && !offscreenDots) continue;
 
                 int special = exitSpecials[i];
                 string tagStr = (special == 244) ? "SECRET EXIT" : "EXIT";
                 int tagColor = (special == 244) ? Font.CR_GOLD : Font.CR_RED;
-                DrawHUDMarkerText(tagStr, tagColor, (screenX, screenY), 0, distanceMeters, showDist, uiAlpha, uiScale);
+                double alpha = ComputeMarkerAlpha(distanceMeters, offscreen, uiAlpha, distanceFade);
+                PushMarker(screenX, screenY, distanceMeters, alpha, tagStr, tagColor, offscreen, nullIcon);
+                if (!offscreen) {
+                    double cdist = sqrt((screenX - centerX) * (screenX - centerX) + (screenY - centerY) * (screenY - centerY));
+                    if (cdist < bestDist) {
+                        bestDist = cdist;
+                        bestIdx = mX.Size() - 1;
+                    }
+                }
             }
         }
 
@@ -880,8 +955,18 @@ class KeyHUDTrackerHandler : StaticEventHandler {
                     Vector3 projPos = playEntryPos + (0, 0, 32.0 + floatOffset);
 
                     double screenX, screenY;
-                    if (ProjectWorldToScreen(projPos, viewport, screenX, screenY)) {
-                        DrawHUDMarkerText("START", Font.CR_GREEN, (screenX, screenY), 0, distanceMeters, showDist, uiAlpha, uiScale);
+                    bool offscreen;
+                    ProjectWorldToScreen(projPos, viewport, edgeMargin, screenX, screenY, offscreen);
+                    if (!offscreen || offscreenDots) {
+                        double alpha = ComputeMarkerAlpha(distanceMeters, offscreen, uiAlpha, distanceFade);
+                        PushMarker(screenX, screenY, distanceMeters, alpha, "START", Font.CR_GREEN, offscreen, nullIcon);
+                        if (!offscreen) {
+                            double cdist = sqrt((screenX - centerX) * (screenX - centerX) + (screenY - centerY) * (screenY - centerY));
+                            if (cdist < bestDist) {
+                                bestDist = cdist;
+                                bestIdx = mX.Size() - 1;
+                            }
+                        }
                     }
                 }
             }
@@ -909,8 +994,17 @@ class KeyHUDTrackerHandler : StaticEventHandler {
 
                 double floatOffset = 2.0 * sin(level.time * 2.0 + i);
                 double screenX, screenY;
-                if (ProjectWorldToScreen(secretPos + (0, 0, floatOffset), viewport, screenX, screenY)) {
-                    DrawHUDMarkerText("SECRET", Font.CR_PURPLE, (screenX, screenY), 0, distanceMeters, showDist, uiAlpha, uiScale);
+                bool offscreen;
+                ProjectWorldToScreen(secretPos + (0, 0, floatOffset), viewport, edgeMargin, screenX, screenY, offscreen);
+                if (offscreen && !offscreenDots) continue;
+                double alpha = ComputeMarkerAlpha(distanceMeters, offscreen, uiAlpha, distanceFade);
+                PushMarker(screenX, screenY, distanceMeters, alpha, "SECRET", Font.CR_PURPLE, offscreen, nullIcon);
+                if (!offscreen) {
+                    double cdist = sqrt((screenX - centerX) * (screenX - centerX) + (screenY - centerY) * (screenY - centerY));
+                    if (cdist < bestDist) {
+                        bestDist = cdist;
+                        bestIdx = mX.Size() - 1;
+                    }
                 }
             }
 
@@ -929,9 +1023,70 @@ class KeyHUDTrackerHandler : StaticEventHandler {
 
                 double floatOffset = 2.0 * sin(level.time * 2.0 + i + 100);
                 double screenX, screenY;
-                if (ProjectWorldToScreen(sec.pos + (0, 0, (sec.height * 0.5) + floatOffset), viewport, screenX, screenY)) {
-                    DrawHUDMarkerText("SECRET", Font.CR_PURPLE, (screenX, screenY), 0, distanceMeters, showDist, uiAlpha, uiScale);
+                bool offscreen;
+                ProjectWorldToScreen(sec.pos + (0, 0, (sec.height * 0.5) + floatOffset), viewport, edgeMargin, screenX, screenY, offscreen);
+                if (offscreen && !offscreenDots) continue;
+                double alpha = ComputeMarkerAlpha(distanceMeters, offscreen, uiAlpha, distanceFade);
+                PushMarker(screenX, screenY, distanceMeters, alpha, "SECRET", Font.CR_PURPLE, offscreen, nullIcon);
+                if (!offscreen) {
+                    double cdist = sqrt((screenX - centerX) * (screenX - centerX) + (screenY - centerY) * (screenY - centerY));
+                    if (cdist < bestDist) {
+                        bestDist = cdist;
+                        bestIdx = mX.Size() - 1;
+                    }
                 }
+            }
+        }
+
+        // --- Pass 2: Draw markers & expand focused pill ---
+        double targetHeight = 16.0 * resScale * uiScale;
+        double dotOut = max(6.0, 5.0 * hudScale);
+        double dotIn = max(4.0, 3.0 * hudScale);
+
+        for (int i = 0; i < mX.Size(); i++) {
+            double sx = mX[i];
+            double sy = mY[i];
+            double alpha = mAlpha[i];
+
+            if (mOffscreen[i]) {
+                Screen.Dim(mRgb[i], alpha, int(sx - dotIn * 0.5), int(sy - dotIn * 0.5), int(dotIn), int(dotIn));
+                continue;
+            }
+
+            double pillTopOffset = dotOut * 0.5 + 4.0 * resScale;
+            if (mIcon[i].IsValid()) {
+                Vector2 texSize = TexMan.GetScaledSize(mIcon[i]);
+                if (texSize.y > 0.0) {
+                    double scaleFactor = targetHeight / texSize.y;
+                    screen.DrawTexture(mIcon[i], true, sx, sy,
+                        DTA_DestWidthF, texSize.x * scaleFactor,
+                        DTA_DestHeightF, texSize.y * scaleFactor,
+                        DTA_CenterOffset, true,
+                        DTA_Alpha, alpha);
+                    pillTopOffset = targetHeight * 0.5 + 4.0 * resScale;
+                }
+            } else {
+                Screen.Dim(Color(255, 10, 13, 18), 0.55 * alpha, int(sx - dotOut * 0.5), int(sy - dotOut * 0.5), int(dotOut), int(dotOut));
+                Screen.Dim(mRgb[i], alpha, int(sx - dotIn * 0.5), int(sy - dotIn * 0.5), int(dotIn), int(dotIn));
+            }
+
+            if (!focusOnly || i == bestIdx) {
+                double pillAlpha = (i == bestIdx) ? uiAlpha : alpha;
+                string label = showDist ? String.Format("%s %.0fm", mTag[i], mDist[i]) : mTag[i];
+                double padX = 5.0 * finalScale;
+                double padY = 2.0 * finalScale;
+                double barW = max(2.0, 2.0 * finalScale);
+                double textW = smallfont.StringWidth(label) * finalScale;
+                double textH = smallfont.GetHeight() * finalScale;
+                double pillW = barW + padX * 2.0 + textW;
+                double pillH = textH + padY * 2.0;
+                double x0 = clamp(sx - pillW * 0.5, minX, maxX - pillW);
+                double y0 = clamp(sy + pillTopOffset, minY, maxY - pillH);
+
+                Screen.Dim(Color(255, 10, 13, 18), 0.65 * pillAlpha, int(x0), int(y0), int(pillW), int(pillH));
+                Screen.Dim(mRgb[i], 0.90 * pillAlpha, int(x0), int(y0), int(barW), int(pillH));
+                screen.DrawText(smallfont, mFontColor[i], x0 + barW + padX, y0 + padY, label,
+                    DTA_ScaleX, finalScale, DTA_ScaleY, finalScale, DTA_Alpha, 0.95 * pillAlpha);
             }
         }
     }
